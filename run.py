@@ -13,22 +13,26 @@ from CNN_base import CNNBaseline
 from Transformer_base import TransformerBaseline
 from classifier import BEATsClassifier
 from utils import get_optimizer, get_scheduler, get_criterion
-from datasets3 import BEATsDataset
+from datasets5 import BEATsDataset
 from train import Trainer
 from inference import Inferencer
+from sampler import DistributedEvalSampler
 
 import time
 import os
 import json
 
-def load_beats(path, device):
+def load_beats(path, device, pre=False):
     checkpoint = torch.load(path, map_location=device)
     cfg = BEATsConfig(checkpoint["cfg"])
     
     model = BEATs(cfg)
-    model.load_state_dict(checkpoint["model"])
-    model.eval()
 
+    if not pre:
+        model.load_state_dict(checkpoint["model"])
+
+    model = model.to(device)
+    
     return model
 
 def collate_fn(batch):
@@ -75,10 +79,11 @@ def valid_dataloader_builder(dataset, batch_size=256, num_workers=4):
 
     return valid_loader, valid_sampler
 
-def test_dataloader_builder( dataset, batch_size=256, num_workers=4):
+def test_dataloader_builder( dataset, sampler, batch_size=256, num_workers=4):
     test_loader = DataLoader(
         dataset,
         batch_size=batch_size,
+        sampler=sampler,
         shuffle=False,
         num_workers=num_workers,
         pin_memory=True,
@@ -95,10 +100,31 @@ def setup_ddp():
     torch.cuda.set_device(local_rank)
 
     return local_rank
+
+def create_save_dir(base_dir, mode, act_name, device):
+    if dist.get_rank() == 0:
+        idx = 0
+        while os.path.exists(os.path.join(base_dir, f"{mode}_{act_name}_{idx}")):
+            idx += 1
+
+        act_folder = f"{mode}_{act_name}_{idx}"
+        save_dir = os.path.join(base_dir, act_folder)
+        os.makedirs(save_dir, exist_ok=False)
+
+        folder_info = [act_folder, save_dir]
+    else:
+        folder_info = [None, None]
+
+    dist.barrier()
+
+    dist.broadcast_object_list(folder_info, src=0)
+
+    return folder_info
     
 def main():
     local_rank = setup_ddp()
     device = torch.device(f"cuda:{local_rank}")
+    idx = 0
 
     with open('./config.json') as json_file:
         config = json.load(json_file)
@@ -111,12 +137,19 @@ def main():
     epochs = config.get('epochs')
     save_term = config.get('save_term')
     model_type = config.get('model_type')
-    
+    act_name = config.get('act_name')
+    resume_path = config.get('resum_path')
+
+    base_dir = os.path.join(os.getcwd(), 'result')
+
     beats_model = load_beats(model_pt_path, device=device)
 
     if mode == 'train':
+        act_folder, save_dir = create_save_dir(base_dir, "train", act_name, device)
+
+        # train_dataset = BEATsDataset(train_file, sample_rate=16000, chunk_sec=1, mode="train")
         train_dataset = BEATsDataset(train_file, sample_rate=16000, chunk_sec=1, mode="train")
-        train_loader, train_sampler  = train_dataloader_builder(train_dataset)
+        train_loader, train_sampler = train_dataloader_builder(train_dataset)
 
         label_map = train_dataset.label_map
         
@@ -132,7 +165,7 @@ def main():
                                         dim_feedforward=256, dropout=0.1).to(device)
         else:
             raise ValueError
-            
+
         model = DDP(model, device_ids=[local_rank], 
                     output_device=local_rank, find_unused_parameters=True)
 
@@ -148,18 +181,21 @@ def main():
 
         optimizer = get_optimizer(model, config)
         criterion = get_criterion(config, class_weights)
+        # criterion = get_criterion(config)
         scheduler = get_scheduler(optimizer, config)
 
         t = Trainer(model=model, optimizer=optimizer, criterion=criterion, scheduler=scheduler,
-                    train_loader=train_loader, val_loader=val_loader,
-                    epochs=epochs, save_term=save_term, label_map=label_map, device=device)
+                    train_loader=train_loader, val_loader=val_loader, epochs=epochs, 
+                    save_term=save_term, act_folder=act_folder, resume_path=resume_path, label_map=label_map, device=device)
         t.trainer()
-
+    
     elif mode == 'inference':
         # s_time = time.time()
+        
+        act_folder, save_dir = create_save_dir(base_dir, "inference", act_name, device)
 
         checkpoint_path = config.get("classifier_pt_path")
-        ckpt = torch.load(checkpoint_path, map_location=device)
+        ckpt = torch.load(checkpoint_path, map_location=device, weights_only=False)
         label_map = ckpt["label_map"]
         
         if model_type == 'CNN':
@@ -178,18 +214,33 @@ def main():
                     output_device=local_rank, find_unused_parameters=True)
 
         test_dataset = BEATsDataset(test_file, sample_rate=16000, chunk_sec=1, mode="test")
-        test_loader = test_dataloader_builder(test_dataset)
+        test_sampler = DistributedEvalSampler(test_dataset)
+        test_loader = test_dataloader_builder(test_dataset, test_sampler)
         
-        inferencer = Inferencer(model=model, test_loader=test_loader, 
+        inferencer = Inferencer(model=model, test_loader=test_loader, act_folder=act_folder,
                                 label_map=label_map, device=device)
 
+        distributed = dist.is_available() and dist.is_initialized()
+        rank = dist.get_rank() if distributed else 0
+        
         result = inferencer.inferencer()
         
-        if len(result) == 3:
+        if result is not None and len(result) == 3:
             preds, pred_labels, targets = result
-            inferencer.evaluate(preds, targets)
         else:
-            preds, pred_labels = result
+            preds, targets = [], []
+        
+        if distributed:
+            gathered = [None] * dist.get_world_size()
+        
+            dist.all_gather_object(gathered, (preds, targets))
+        
+            if rank == 0:
+                full_preds = [x for p, _ in gathered for x in p][:len(test_dataset)]
+                full_targets = [x for _, t in gathered for x in t][:len(test_dataset)]
+                inferencer.evaluate(full_preds, full_targets)
+        elif result is not None and len(result) == 3:
+            inferencer.evaluate(preds, targets)
         # e_time = time.time()
         
         # print(e_time - s_time)

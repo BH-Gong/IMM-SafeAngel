@@ -1,74 +1,3 @@
-# Work
-
-## Version (Conformed version combination)
-Ubuntu 24.04, 22.04\
-Python 3.12
-
-## Git clone (Ubuntu)
-```
-git clone https://github.com/BH-Gong/AI-Champion.git
-```
-
-## Library
-```
-pip install -r requirements.txt
-```
-
-## Config
-```
- {
-    "mode": "train",                                    -> Choose the run type. ("train" or "inference")
-    "model_type": "BEATs",                              -> Choose the model frame. ("BEATs" or "CNN" of "Transformer")
-
-    "model_pt_path": "./pt/BEATs_iter3_plus_AS2M.pt",   -> Insert the Pre-trained model of BEATs (Find details under bellow.)
-    "classifier_pt_path":"./result/best.pt",            -> Select the trained model directory of pt to inference.
-
-    "train_file_list": "./data/flist/train",            -> Train data path flist directory.
-    "valid_file_list": "./data/flist/valid",            -> Valid data path flist directory.
-    "test_file_list": "./data/flist/test",              -> Test data path flist directory.
-
-    "epochs": 300,                                      -> Number of epochs.
-    "save_term": 10,                                    -> Number of save term.
-    "lr": 5e-6,                                         -> Initial learning rate.
-    "min_lr": 1e-10,                                    -> Minimum learning rate. (for scheduler)
-    "optimizer": "AdamW",                               -> Optimizer.
-    "criterion": "CrossEntropyLoss",                    -> Criterion.
-    "scheduler": "CosineAnnealingLR",                   -> Scheduler.
-    "T_max": 300                                        -> Maximum epoch for scheduler calulation.
-}
-
-```
-
-## Directory setup
-```
-AICH
-  └data
-    └flist
-      └train
-        └class_1.flist
-        ... (amount of classes)
-        └class_n.flist
-      └test
-        └class_1.flist
-        ... (amount of classes)
-        └class_n.flist
-      └valid
-        └class_1.flist
-        ... (amount of classes)
-        └class_n.flist
-  └pt
-    └pre_trained_model_weight.pt
-  └result
-```
-
-## Run with single gpu
-```
-PYTHONUNBUFFERED=1 torchrun --standalone --nproc_per_node=1 run.py
-```
-
-you can change the nproc_per_node number according to your training hardware. (number of gpus)
-
-
 
 # BEATs
 
@@ -84,6 +13,94 @@ Iter2  |  [Tokenizer_iter2](https://1drv.ms/u/s!AqeByhGUtINrgcpnFGsfd_buKng5Pw?e
 Iter3  |  [Tokenizer_iter3](https://1drv.ms/u/s!AqeByhGUtINrgcp1DEzUBtzHapxcqw?e=JZI5Uf)| [BEATs_iter3](https://1drv.ms/u/s!AqeByhGUtINrgcpxJUNDxg4eU0r-vA?e=qezPJ5)  | [Fine-tuned BEATs_iter3 (cpt1)](https://1drv.ms/u/s!AqeByhGUtINrgcplb48ll1zIt82eWQ?e=XyxrX7) | [Fine-tuned BEATs_iter3 (cpt2)](https://1drv.ms/u/s!AqeByhGUtINrgcptb4S-CeJnlJGtZA?e=2FyDy3) | 
 Iter3+  |  [Tokenizer_iter3+ (AS20K)](https://1drv.ms/u/s!AqeByhGUtINrgcpz_SnXxs0SrwHEwA?e=14nugm)| [BEATs_iter3+ (AS20K)](https://1drv.ms/u/s!AqeByhGUtINrgcpvdNz8-aYim60CIg?e=53V8pg)  | [Fine-tuned BEATs_iter3+ (AS20K) (cpt1)](https://1drv.ms/u/s!AqeByhGUtINrgcp2YHUCT1uZx2Kysw?e=nvu1Dw) | [Fine-tuned BEATs_iter3+ (AS20K) (cpt2)](https://1drv.ms/u/s!AqeByhGUtINrgcp092af0h7P3kXKFA?e=kUkPhN) | 
 Iter3+  |  [Tokenizer_iter3+ (AS2M)](https://1drv.ms/u/s!AqeByhGUtINrgcppJUDx2TmXiIMFyQ?e=pJsOLl)| [BEATs_iter3+ (AS2M)](https://1drv.ms/u/s!AqeByhGUtINrgcpke6_lRSZEKD5j2Q?e=A3FpOf)  | [Fine-tuned BEATs_iter3+ (AS2M) (cpt1)](https://1drv.ms/u/s!AqeByhGUtINrgcpoZecQbiXeaUjN8A?e=DasbeC) | [Fine-tuned BEATs_iter3+ (AS2M) (cpt2)](https://1drv.ms/u/s!AqeByhGUtINrgcpj8ujXH1YUtxooEg?e=E9Ncea) | 
+
+
+### Load Tokenizers
+
+```python
+import torch
+from Tokenizers import TokenizersConfig, Tokenizers
+
+# load the pre-trained checkpoints
+checkpoint = torch.load('/path/to/tokenizer.pt')
+
+cfg = TokenizersConfig(checkpoint['cfg'])
+BEATs_tokenizer = Tokenizers(cfg)
+BEATs_tokenizer.load_state_dict(checkpoint['model'])
+BEATs_tokenizer.eval()
+
+# tokenize the audio and generate the labels
+audio_input_16khz = torch.randn(1, 10000)
+padding_mask = torch.zeros(1, 10000).bool()
+
+labels = BEATs_tokenizer.extract_labels(audio_input_16khz, padding_mask=padding_mask)
+```
+
+
+### Load Pre-Trained Models
+
+```python
+import torch
+from BEATs import BEATs, BEATsConfig
+
+# load the pre-trained checkpoints
+checkpoint = torch.load('/path/to/model.pt')
+
+cfg = BEATsConfig(checkpoint['cfg'])
+BEATs_model = BEATs(cfg)
+BEATs_model.load_state_dict(checkpoint['model'])
+BEATs_model.eval()
+
+# extract the the audio representation
+audio_input_16khz = torch.randn(1, 10000)
+padding_mask = torch.zeros(1, 10000).bool()
+
+representation = BEATs_model.extract_features(audio_input_16khz, padding_mask=padding_mask)[0]
+```
+
+
+### Load Fine-tuned Models
+
+```python
+import torch
+from BEATs import BEATs, BEATsConfig
+
+# load the fine-tuned checkpoints
+checkpoint = torch.load('/path/to/model.pt')
+
+cfg = BEATsConfig(checkpoint['cfg'])
+BEATs_model = BEATs(cfg)
+BEATs_model.load_state_dict(checkpoint['model'])
+BEATs_model.eval()
+
+# predict the classification probability of each class
+audio_input_16khz = torch.randn(3, 10000)
+padding_mask = torch.zeros(3, 10000).bool()
+
+probs = BEATs_model.extract_features(audio_input_16khz, padding_mask=padding_mask)[0]
+
+for i, (top5_label_prob, top5_label_idx) in enumerate(zip(*probs.topk(k=5))):
+    top5_label = [checkpoint['label_dict'][label_idx.item()] for label_idx in top5_label_idx]
+    print(f'Top 5 predicted labels of the {i}th audio are {top5_label} with probability of {top5_label_prob}')
+```
+
+## Evaluation Results
+
+### Comparing with the SOTA Single Models
+![alt text](Evaluation_Results/Comparing_with_the_SOTA_Single_Models.png)
+
+
+### Comparing with the SOTA Ensemble Models
+![alt text](Evaluation_Results/Comparing_with_the_SOTA_Ensemble_Models.png)
+
+
+### Comparing Different BEATS Tokenizers
+![alt text](Evaluation_Results/Comparing_Different_BEATS_Tokenizers.png)
+
+
+### Comparing Different Pre-Training Targets
+![alt text](Evaluation_Results/Comparing_Different_Pre-Training_Targets.png)
+
 
 ## License
 This project is licensed under the license found in the LICENSE file in the root directory of this source tree.
@@ -103,5 +120,14 @@ If you find our work is useful in your research, please cite the following paper
   year={2022}
 }
 ```
+### Contact Information
+
+For help or issues using BEATs models, please submit a GitHub issue.
+
+For other communications related to  BEATs, please contact Yu Wu (`yuwu1@microsoft.com`).
 
 
+run with single gpu
+```
+PYTHONUNBUFFERED=1 torchrun --standalone --nproc_per_node=1 run.py
+```

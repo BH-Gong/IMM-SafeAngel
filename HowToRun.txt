@@ -1,0 +1,5 @@
+run with single gpu
+PYTHONUNBUFFERED=1 torchrun --standalone --nproc_per_node=1 run.py
+
+selected_gpus
+CUDA_VISIBLE_DEVICES=1,2 PYTHONUNBUFFERED=1 torchrun --standalone --nproc_per_node=2 run.py
